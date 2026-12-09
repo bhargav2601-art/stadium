@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { Card, StatCard, StatusPill } from "@/components/ui/primitives";
-import { can } from "@/domain/permissions";
+import { Badge, Card, StatCard, StatusPill } from "@/components/ui/primitives";
+import { can, hasPermission } from "@/domain/permissions";
 import { isStatusStale } from "@/domain/staleness";
 import { prisma } from "@/lib/db";
 import { formatDay, formatWhen } from "@/lib/format";
@@ -16,22 +16,43 @@ export default async function StaffOverviewPage() {
   if (!user) redirect("/login?next=/staff");
   if (!can(user.role, "courts.update")) redirect("/portal");
 
+  const scopedIds =
+    user.role === "STAFF" && user.assignedFacilityIds.length > 0 ? user.assignedFacilityIds : null;
+  const scopedSports =
+    user.role === "STAFF" && user.assignedFacilityKinds.length > 0
+      ? user.assignedFacilityKinds.filter((k) => k === "BADMINTON" || k === "TABLE_TENNIS")
+      : null;
+
   const now = new Date();
   const [settings, courts, openCheckIns, openReports, activeGames] = await Promise.all([
     getSettings(),
     prisma.court.findMany({
+      where: scopedIds ? { facilityId: { in: scopedIds } } : undefined,
       include: { facility: { select: { name: true, kind: true } } },
       orderBy: [{ facility: { kind: "asc" } }, { code: "asc" }],
     }),
-    prisma.facilityCheckIn.count({ where: { checkedOutAt: null } }),
+    prisma.facilityCheckIn.count({
+      where: {
+        checkedOutAt: null,
+        ...(scopedIds ? { facilityId: { in: scopedIds } } : {}),
+      },
+    }),
     prisma.facilityReport.findMany({
-      where: { status: { in: ["OPEN", "ACKNOWLEDGED"] } },
+      where: {
+        status: { in: ["OPEN", "ACKNOWLEDGED"] },
+        ...(scopedIds ? { facilityId: { in: scopedIds } } : {}),
+      },
       include: { facility: { select: { name: true } } },
       orderBy: { createdAt: "desc" },
       take: 5,
     }),
     prisma.game.findMany({
-      where: { status: { in: ["OPEN", "FULL", "IN_PROGRESS", "WAITING_FOR_REPLACEMENT"] } },
+      where: {
+        status: { in: ["OPEN", "FULL", "IN_PROGRESS", "WAITING_FOR_REPLACEMENT"] },
+        ...(scopedSports && scopedSports.length > 0
+          ? { sport: { in: scopedSports as Array<"BADMINTON" | "TABLE_TENNIS"> } }
+          : {}),
+      },
       include: { participants: { where: { status: "CONFIRMED" }, select: { id: true } } },
       orderBy: [{ date: "asc" }, { period: "asc" }],
       take: 6,
@@ -40,13 +61,35 @@ export default async function StaffOverviewPage() {
 
   const staleMinutes = Number(settings["facility.stale_minutes"]);
   const availableCourts = courts.filter((c) => c.status === "AVAILABLE").length;
+  const canVerifyDeskPayments = hasPermission(user, "payments.verify");
 
   return (
     <PortalShell
       section="staff"
+      role={user.role}
       title="Staff Operations Desk"
-      subtitle="Monitor official court statuses, verify front-desk check-ins, track attendance, and resolve facility issues."
+      subtitle={
+        scopedIds
+          ? "Scoped daily view for your assigned stadium facilities, check-ins, match attendance, and court issues."
+          : "Monitor official court statuses, verify front-desk check-ins, track attendance, and resolve facility issues."
+      }
     >
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge tone="navy">
+          {user.assignedFacilityKinds.length > 0
+            ? `Assigned: ${user.assignedFacilityKinds.map((k) => k.replace("_", " ")).join(", ")}`
+            : "All Floor Facilities"}
+        </Badge>
+        {canVerifyDeskPayments ? (
+          <Link
+            href="/admin/payments"
+            className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+          >
+            Desk Payment Verification Authorized →
+          </Link>
+        ) : null}
+      </div>
+
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard label="Available Courts / Tables" value={`${availableCourts}/${courts.length}`} accent />
         <StatCard label="Active Check-Ins" value={openCheckIns} hint="Members currently inside" />

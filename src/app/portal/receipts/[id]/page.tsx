@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Card, StatusPill } from "@/components/ui/primitives";
-import { can } from "@/domain/permissions";
+import { hasPermission } from "@/domain/permissions";
 import { prisma } from "@/lib/db";
 import { formatInr, formatWhen } from "@/lib/format";
 import { getCurrentUser } from "@/server/guards";
@@ -23,7 +23,7 @@ export default async function ReceiptPage({ params }: { params: Promise<{ id: st
   ]);
 
   if (!payment) notFound();
-  if (payment.userId !== user.id && !can(user.role, "payments.verify")) {
+  if (payment.userId !== user.id && !hasPermission(user, "payments.verify")) {
     notFound();
   }
 

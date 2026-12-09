@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { can } from "@/domain/permissions";
+import { hasPermission } from "@/domain/permissions";
 import { signOrderPayment, verifyOrderSignature, verifyWebhookSignature } from "@/domain/payments";
 import { cleanText } from "@/domain/text";
 import { prisma } from "@/lib/db";
@@ -7,6 +7,7 @@ import { AppError, ForbiddenError } from "@/server/errors";
 import { activateMembership, purposeFor } from "@/server/membership";
 import { notifyAdmins, notifyUsers } from "@/server/notifications";
 import { getSettings } from "@/server/settings";
+import { audit } from "@/server/audit";
 import type { Role } from "../../generated/prisma/client";
 
 export function isRazorpayConfigured() {
@@ -243,8 +244,16 @@ export async function verifyOfflinePayment(
   decision: "APPROVE" | "REJECT",
   reason?: string,
 ) {
-  if (!can(adminRole, "payments.verify")) {
-    throw new ForbiddenError("Only administrators can verify offline payments.");
+  let deskPaymentAuthorized = false;
+  if (adminRole === "STAFF") {
+    const staffUser = await prisma.user.findUnique({
+      where: { id: adminId },
+      select: { blocked: true, deskPaymentAuthorized: true },
+    });
+    deskPaymentAuthorized = Boolean(staffUser && !staffUser.blocked && staffUser.deskPaymentAuthorized);
+  }
+  if (!hasPermission({ role: adminRole, deskPaymentAuthorized }, "payments.verify")) {
+    throw new ForbiddenError("Only authorized administrators or desk-authorized staff can verify offline payments.");
   }
 
   return prisma.$transaction(async (tx) => {
@@ -383,4 +392,147 @@ export async function processPaymentWebhook(input: {
   }
 
   return { ok: true, idempotent: false };
+}
+
+/**
+ * Authorized payment refund workflow (Owner only).
+ * Never performs a silent status toggle: calls Razorpay Refunds API for live gateway payments
+ * when requested & configured, or records an explicit audited manual/sandbox refund reference.
+ */
+export async function refundPayment(
+  actorId: string,
+  actorRole: Role,
+  paymentId: string,
+  input: {
+    reason: string;
+    refundReference?: string;
+    revokeMembership?: boolean;
+    useProviderApi?: boolean;
+    ipAddress?: string;
+  },
+) {
+  if (!hasPermission({ role: actorRole }, "payments.refund")) {
+    throw new ForbiddenError("Only the Owner is authorized to process refunds.");
+  }
+
+  const cleanReason = cleanText(input.reason, 200);
+  if (cleanReason.length < 5) {
+    throw new AppError("Enter a clear refund reason (at least 5 characters).");
+  }
+
+  const targetPreview = await prisma.payment.findUnique({
+    where: { id: paymentId },
+    select: { id: true, status: true, method: true, provider: true, providerPaymentId: true, amountPaise: true },
+  });
+  if (!targetPreview) throw new AppError("Payment record not found.", 404);
+  if (targetPreview.status !== "PAID") {
+    throw new AppError("Only completed PAID transactions can be refunded.");
+  }
+
+  const isLiveRazorpay =
+    targetPreview.method === "ONLINE" &&
+    targetPreview.provider === "razorpay" &&
+    Boolean(targetPreview.providerPaymentId) &&
+    !targetPreview.providerPaymentId!.startsWith("pay_sandbox_");
+
+  let providerRefundId: string | null = null;
+  let refundMethod = "MANUAL_DESK";
+  let cleanRef = input.refundReference ? cleanText(input.refundReference, 120) : "";
+
+  if (isLiveRazorpay && input.useProviderApi) {
+    if (!isRazorpayConfigured()) {
+      throw new AppError("Razorpay credentials are not configured for live gateway refunds.", 500);
+    }
+    const authHeader = Buffer.from(
+      `${process.env.RAZORPAY_KEY_ID!.trim()}:${process.env.RAZORPAY_KEY_SECRET!.trim()}`,
+    ).toString("base64");
+    const response = await fetch(
+      `https://api.razorpay.com/v1/payments/${encodeURIComponent(targetPreview.providerPaymentId!)}/refund`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${authHeader}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          amount: targetPreview.amountPaise,
+          notes: { reason: cleanReason, actorId },
+        }),
+      },
+    );
+    const data = (await response.json()) as { id?: string; error?: { description?: string } };
+    if (!response.ok || !data.id) {
+      throw new AppError(data.error?.description || "Razorpay refund API declined the refund.", 502);
+    }
+    providerRefundId = data.id;
+    refundMethod = "RAZORPAY_API";
+    if (!cleanRef) cleanRef = data.id;
+  } else {
+    if (cleanRef.length < 3) {
+      throw new AppError("Provide an explicit bank/UPI/desk reversal reference before marking refunded.");
+    }
+    refundMethod = targetPreview.provider === "sandbox" ? "SANDBOX_REVERSAL" : "MANUAL_DESK";
+  }
+
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM payments WHERE id = ${paymentId} FOR UPDATE`;
+    const payment = await tx.payment.findUnique({ where: { id: paymentId } });
+    if (!payment) throw new AppError("Payment not found.", 404);
+    if (payment.status !== "PAID") {
+      throw new AppError("This payment is no longer eligible for refund.");
+    }
+
+    const updated = await tx.payment.update({
+      where: { id: paymentId },
+      data: {
+        status: "REFUNDED",
+        refundedAt: new Date(),
+        refundedById: actorId,
+        refundReason: cleanReason,
+        refundReference: cleanRef,
+        providerRefundId,
+        refundMethod,
+      },
+    });
+
+    if (input.revokeMembership) {
+      await tx.membership.update({
+        where: { id: payment.membershipId },
+        data: { status: "CANCELLED" },
+      });
+    }
+
+    await audit(
+      actorId,
+      "payment.refund",
+      "Payment",
+      paymentId,
+      { refundMethod, refundReference: cleanRef, revokeMembership: Boolean(input.revokeMembership) },
+      {
+        beforeState: { status: payment.status, membershipId: payment.membershipId },
+        afterState: {
+          status: updated.status,
+          refundMethod: updated.refundMethod,
+          refundReference: updated.refundReference,
+          providerRefundId: updated.providerRefundId,
+          refundReason: updated.refundReason,
+        },
+        ipAddress: input.ipAddress,
+        db: tx,
+      },
+    );
+
+    await notifyUsers(
+      [payment.userId],
+      {
+        type: "PAYMENT_CONFIRMATION",
+        title: "Payment refunded",
+        body: `Your payment (${payment.receiptNumber ?? payment.id}) has been refunded (${cleanRef}). Reason: ${cleanReason}`,
+        href: "/portal/membership",
+      },
+      tx,
+    );
+
+    return updated;
+  });
 }

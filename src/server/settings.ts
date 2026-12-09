@@ -16,8 +16,15 @@ export const SETTING_DEFAULTS = {
   "stadium.phone": "Not set — add the stadium phone in system settings",
   "stadium.email": "Not set — add the stadium email in system settings",
   "stadium.hours_note": "Provisional hours. Confirm with stadium management before relying on them.",
+  "stadium.operating_hours": "Daily 05:30 – 22:00 IST (Morning Yoga morning slots only)",
   "stadium.name": "Anil Kumble Stadium",
   "stadium.tagline": "Play Together. Stay Active. Belong to a Community.",
+  "stadium.banner_title": "",
+  "stadium.banner_body": "",
+  "stadium.hero_image_url": "/images/hero-badminton.jpg",
+  "stadium.social_instagram": "",
+  "stadium.social_youtube": "",
+  "stadium.social_x": "",
 } as const;
 
 export type SettingKey = keyof typeof SETTING_DEFAULTS;

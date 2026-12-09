@@ -1,13 +1,31 @@
 import { can } from "@/domain/permissions";
 import { cleanText } from "@/domain/text";
 import { kolkataParts } from "@/domain/time";
-import { prisma } from "@/lib/db";
+import { prisma, type Tx } from "@/lib/db";
 import { audit } from "@/server/audit";
 import { AppError, ForbiddenError } from "@/server/errors";
 import { requirePlayableMembership } from "@/server/membership";
 import { notifyUsers } from "@/server/notifications";
 import { getSettings } from "@/server/settings";
 import type { CourtStatus, FacilityKind, Role } from "../../generated/prisma/client";
+
+/** Enforces StaffAssignment facility isolation when a STAFF user has explicit facility assignments. */
+export async function assertStaffFacilityAccess(
+  db: Tx | typeof prisma,
+  actorId: string,
+  actorRole: Role,
+  facilityId: string,
+) {
+  if (actorRole !== "STAFF") return;
+  const assignmentCount = await db.staffAssignment.count({ where: { userId: actorId } });
+  if (assignmentCount === 0) return;
+  const assigned = await db.staffAssignment.findUnique({
+    where: { userId_facilityId: { userId: actorId, facilityId } },
+  });
+  if (!assigned) {
+    throw new ForbiddenError("You are not assigned to operate this facility.");
+  }
+}
 
 export async function getFacilitiesSnapshot() {
   const [facilities, settings, activeBasketball, basketballInterestCount, upcomingYoga] = await Promise.all([
@@ -65,17 +83,7 @@ export async function updateCourtStatus(
     });
     if (!court) throw new AppError("Court not found.", 404);
 
-    if (actorRole === "STAFF") {
-      const assignmentCount = await tx.staffAssignment.count({ where: { userId: actorId } });
-      if (assignmentCount > 0) {
-        const assigned = await tx.staffAssignment.findUnique({
-          where: { userId_facilityId: { userId: actorId, facilityId: court.facilityId } },
-        });
-        if (!assigned) {
-          throw new ForbiddenError("You are not assigned to manage courts for this facility.");
-        }
-      }
-    }
+    await assertStaffFacilityAccess(tx, actorId, actorRole, court.facilityId);
 
     if (court.facility.kind === "BADMINTON" && input.status !== "BASKETBALL") {
       const liveBasketball = await tx.basketballSession.findFirst({
@@ -433,16 +441,23 @@ export async function recordCheckIn(
   const facility = await prisma.facility.findUnique({ where: { kind: input.facilityKind } });
   if (!facility) throw new AppError("Facility not found.", 404);
 
+  await assertStaffFacilityAccess(prisma, staffId, staffRole, facility.id);
+
   if (input.action === "OUT") {
     const openCheckIn = await prisma.facilityCheckIn.findFirst({
       where: { userId: input.memberId, facilityId: facility.id, checkedOutAt: null },
       orderBy: { checkedInAt: "desc" },
     });
     if (!openCheckIn) throw new AppError("No active check-in found for this member.");
-    return prisma.facilityCheckIn.update({
+    const checkedOut = await prisma.facilityCheckIn.update({
       where: { id: openCheckIn.id },
       data: { checkedOutAt: new Date() },
     });
+    await audit(staffId, "checkin.out", "FacilityCheckIn", checkedOut.id, {
+      facilityKind: input.facilityKind,
+      memberId: input.memberId,
+    });
+    return checkedOut;
   }
 
   if (facility.closed) {
@@ -451,7 +466,7 @@ export async function recordCheckIn(
 
   await requirePlayableMembership(input.memberId);
 
-  return prisma.facilityCheckIn.create({
+  const checkIn = await prisma.facilityCheckIn.create({
     data: {
       userId: input.memberId,
       facilityId: facility.id,
@@ -459,4 +474,10 @@ export async function recordCheckIn(
       verifiedById: staffId,
     },
   });
+  await audit(staffId, "checkin.in", "FacilityCheckIn", checkIn.id, {
+    facilityKind: input.facilityKind,
+    memberId: input.memberId,
+    courtId: input.courtId ?? null,
+  });
+  return checkIn;
 }

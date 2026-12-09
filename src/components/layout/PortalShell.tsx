@@ -1,5 +1,6 @@
 "use client";
 
+import type { Role } from "@/domain/permissions";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
@@ -26,38 +27,53 @@ const STAFF_NAV: NavItem[] = [
   { href: "/staff/issues", label: "Facility Issues" },
 ];
 
-const ADMIN_NAV: NavItem[] = [
+const ADMIN_NAV: Array<NavItem & { ownerOnly?: boolean }> = [
   { href: "/admin", label: "Overview" },
   { href: "/admin/members", label: "Members" },
+  { href: "/admin/staff", label: "Staff", ownerOnly: true },
+  { href: "/admin/memberships", label: "Memberships" },
   { href: "/admin/payments", label: "Payments" },
   { href: "/admin/games", label: "Games" },
-  { href: "/admin/facilities", label: "Courts & Facilities" },
+  { href: "/admin/facilities", label: "Facilities" },
   { href: "/admin/yoga", label: "Yoga" },
   { href: "/admin/basketball", label: "Basketball" },
+  { href: "/admin/events", label: "Events" },
   { href: "/admin/reports", label: "Reports" },
-  { href: "/admin/settings", label: "Settings & Audit" },
+  { href: "/admin/content", label: "Website Content", ownerOnly: true },
+  { href: "/admin/audit", label: "Audit Logs", ownerOnly: true },
+  { href: "/admin/settings", label: "Settings", ownerOnly: true },
 ];
 
 export function PortalShell({
   section,
+  role,
   title,
   subtitle,
   children,
 }: {
   section: "member" | "staff" | "admin";
+  role?: Role;
   title: string;
   subtitle?: string;
   children: ReactNode;
 }) {
   const pathname = usePathname();
-  const items = section === "admin" ? ADMIN_NAV : section === "staff" ? STAFF_NAV : MEMBER_NAV;
+  const baseItems = section === "admin" ? ADMIN_NAV : section === "staff" ? STAFF_NAV : MEMBER_NAV;
+  const items =
+    section === "admin" && role === "ADMINISTRATOR"
+      ? ADMIN_NAV.filter((item) => !item.ownerOnly)
+      : baseItems;
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
       <div className="mb-6 rounded-2xl bg-gradient-to-r from-[var(--navy-900)] to-[var(--stadium-blue)] p-6 text-white shadow-lg">
         <p className="text-xs font-bold uppercase tracking-widest text-[#a3e635]">
           {section === "admin"
-            ? "Management Control"
+            ? role === "SUPER_ADMINISTRATOR"
+              ? "Owner Control"
+              : role === "ADMINISTRATOR"
+                ? "Manager Control"
+                : "Management Control"
             : section === "staff"
               ? "Stadium Floor Operations"
               : "Member Workspace"}

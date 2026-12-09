@@ -30,7 +30,7 @@ const SETTING_HINTS: Record<string, string> = {
 export default async function AdminSettingsPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login?next=/admin/settings");
-  if (!can(user.role, "members.manage")) redirect("/portal");
+  if (!can(user.role, "settings.critical") && !can(user.role, "audit.read")) redirect("/admin");
 
   const canEditCritical = can(user.role, "settings.critical");
   const canReadAudit = can(user.role, "audit.read");
@@ -49,6 +49,7 @@ export default async function AdminSettingsPage() {
   return (
     <PortalShell
       section="admin"
+      role={user.role}
       title="System Settings & Audit Logs"
       subtitle="Configure stadium contact metadata, pricing, thresholds, and inspect administrative audit logs."
     >

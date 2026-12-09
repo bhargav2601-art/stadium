@@ -28,6 +28,7 @@ export default async function AdminBasketballPage() {
   return (
     <PortalShell
       section="admin"
+      role={user.role}
       title="Basketball Shared-Floor Conversion"
       subtitle="Review member interest (10–15 target) and manually approve shared-floor basketball sessions."
     >

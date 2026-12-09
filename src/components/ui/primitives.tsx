@@ -33,6 +33,7 @@ export function statusTone(status: string): Tone {
     case "RESOLVED":
     case "PRESENT":
     case "PROMOTED":
+    case "PUBLISHED":
       return "green";
     case "EXPIRING_SOON":
     case "TRANSITION":
@@ -41,10 +42,13 @@ export function statusTone(status: string): Tone {
     case "REQUESTED":
     case "OFFERED":
     case "ACKNOWLEDGED":
+    case "REFUNDED":
+    case "CLOSED":
       return "amber";
     case "BASKETBALL":
     case "IN_PROGRESS":
     case "FULL":
+    case "COMPLETED":
       return "blue";
     case "OCCUPIED":
     case "SUSPENDED":

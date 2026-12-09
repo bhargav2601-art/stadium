@@ -6,7 +6,13 @@ import { Eye, EyeOff } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { AlertBanner } from "@/components/ui/primitives";
 
-export function LoginForm({ nextPath }: { nextPath: string }) {
+export function LoginForm({
+  nextPath,
+  hasExplicitNext = false,
+}: {
+  nextPath: string;
+  hasExplicitNext?: boolean;
+}) {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -24,12 +30,24 @@ export function LoginForm({ nextPath }: { nextPath: string }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
-      const data = (await response.json()) as { error?: string };
+      const data = (await response.json()) as {
+        error?: string;
+        user?: { role?: string };
+      };
       if (!response.ok) {
         setError(data.error || "Sign in failed.");
         return;
       }
-      router.push(nextPath);
+      const role = data.user?.role;
+      let target = nextPath;
+      if (!hasExplicitNext) {
+        if (role === "SUPER_ADMINISTRATOR" || role === "ADMINISTRATOR") {
+          target = "/admin";
+        } else if (role === "STAFF") {
+          target = "/staff";
+        }
+      }
+      router.push(target);
       router.refresh();
     } catch {
       setError("Network error while signing in. Please try again.");

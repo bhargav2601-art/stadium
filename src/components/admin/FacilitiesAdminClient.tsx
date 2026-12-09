@@ -3,18 +3,42 @@
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { AlertBanner, Badge, Card, StatusPill } from "@/components/ui/primitives";
+import { roleLabel, type Role } from "@/domain/permissions";
+
+type CourtRow = {
+  id: string;
+  code: string;
+  name: string;
+  status: string;
+  statusNote: string | null;
+};
+
+type ScheduleRow = {
+  dayOfWeek: number;
+  period: "MORNING" | "EVENING";
+  opensAt: string;
+  closesAt: string;
+  provisional: boolean;
+};
 
 type FacilityRow = {
   id: string;
   kind: string;
   name: string;
+  summary: string;
+  description: string;
+  imageUrl: string | null;
   closed: boolean;
   closedReason: string | null;
   crowdLevel: string | null;
+  courts: CourtRow[];
+  schedules: ScheduleRow[];
 };
 
-type StaffOption = { id: string; name: string; role: string };
+type StaffOption = { id: string; name: string; role: Role };
 type AssignmentRow = { id: string; userId: string; facilityId: string; userName: string; facilityName: string };
+
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 export function FacilitiesAdminClient({
   facilities,
@@ -32,23 +56,55 @@ export function FacilitiesAdminClient({
   const [crowds, setCrowds] = useState<Record<string, string>>(
     Object.fromEntries(facilities.map((f) => [f.kind, f.crowdLevel ?? ""])),
   );
+  const [summaries, setSummaries] = useState<Record<string, string>>(
+    Object.fromEntries(facilities.map((f) => [f.kind, f.summary])),
+  );
+  const [descriptions, setDescriptions] = useState<Record<string, string>>(
+    Object.fromEntries(facilities.map((f) => [f.kind, f.description])),
+  );
+  const [hoursDay, setHoursDay] = useState<Record<string, number>>(
+    Object.fromEntries(facilities.map((f) => [f.kind, 1])),
+  );
+  const [hoursPeriod, setHoursPeriod] = useState<Record<string, "MORNING" | "EVENING">>(
+    Object.fromEntries(facilities.map((f) => [f.kind, "MORNING"])),
+  );
+  const [hoursOpen, setHoursOpen] = useState<Record<string, string>>(
+    Object.fromEntries(facilities.map((f) => [f.kind, "06:00"])),
+  );
+  const [hoursClose, setHoursClose] = useState<Record<string, string>>(
+    Object.fromEntries(facilities.map((f) => [f.kind, "10:00"])),
+  );
   const [assignUserId, setAssignUserId] = useState(staffUsers[0]?.id ?? "");
   const [assignFacilityId, setAssignFacilityId] = useState(facilities[0]?.id ?? "");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
 
-  async function saveFacility(kind: string, closed: boolean) {
+  async function saveFacility(kind: string, closed: boolean, includeSchedule = false) {
     setFeedback(null);
     setBusy(true);
     try {
+      const payload: Record<string, unknown> = {
+        closed,
+        closedReason: reasons[kind]?.trim() || null,
+        crowdLevel: crowds[kind]?.trim() || null,
+        summary: summaries[kind]?.trim() || undefined,
+        description: descriptions[kind]?.trim() || undefined,
+      };
+      if (includeSchedule) {
+        payload.schedules = [
+          {
+            dayOfWeek: hoursDay[kind] ?? 1,
+            period: hoursPeriod[kind] ?? "MORNING",
+            opensAt: hoursOpen[kind] || "06:00",
+            closesAt: hoursClose[kind] || "10:00",
+            provisional: false,
+          },
+        ];
+      }
       const res = await fetch(`/api/admin/facilities/${kind}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          closed,
-          closedReason: reasons[kind]?.trim() || null,
-          crowdLevel: crowds[kind]?.trim() || null,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok) {
@@ -56,6 +112,35 @@ export function FacilitiesAdminClient({
         return;
       }
       setFeedback({ tone: "success", text: `Updated ${kind.replace("_", " ")} settings.` });
+      router.refresh();
+    } catch {
+      setFeedback({ tone: "error", text: "Network error." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateCourtStatus(
+    courtId: string,
+    status: "AVAILABLE" | "OCCUPIED" | "MAINTENANCE" | "TRANSITION",
+  ) {
+    setFeedback(null);
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/courts/${courtId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status,
+          note: status === "MAINTENANCE" ? "Marked unavailable for maintenance by Admin" : null,
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setFeedback({ tone: "error", text: data.error || "Could not update court status." });
+        return;
+      }
+      setFeedback({ tone: "success", text: `Court status set to ${status}.` });
       router.refresh();
     } catch {
       setFeedback({ tone: "error", text: "Network error." });
@@ -108,9 +193,9 @@ export function FacilitiesAdminClient({
         <AlertBanner tone={feedback.tone === "error" ? "error" : "success"} title={feedback.text} />
       ) : null}
 
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid gap-4 lg:grid-cols-2">
         {facilities.map((f) => (
-          <Card key={f.id} className="space-y-3">
+          <Card key={f.id} className="space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Badge tone="navy">{f.kind}</Badge>
@@ -121,12 +206,33 @@ export function FacilitiesAdminClient({
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
+                <label className="block text-xs font-semibold text-slate-700">Short Summary</label>
+                <input
+                  type="text"
+                  value={summaries[f.kind] ?? ""}
+                  onChange={(e) => setSummaries((prev) => ({ ...prev, [f.kind]: e.target.value }))}
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
                 <label className="block text-xs font-semibold text-slate-700">Crowd / Floor Note</label>
                 <input
                   type="text"
                   value={crowds[f.kind] ?? ""}
                   onChange={(e) => setCrowds((prev) => ({ ...prev, [f.kind]: e.target.value }))}
                   placeholder="Light / Moderate / Peak"
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">Facility Description</label>
+                <input
+                  type="text"
+                  value={descriptions[f.kind] ?? ""}
+                  onChange={(e) => setDescriptions((prev) => ({ ...prev, [f.kind]: e.target.value }))}
                   className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm"
                 />
               </div>
@@ -141,6 +247,102 @@ export function FacilitiesAdminClient({
                 />
               </div>
             </div>
+
+            <div className="rounded-xl border border-[var(--border)] bg-slate-50 p-3 text-xs space-y-2">
+              <p className="font-bold text-[var(--navy-900)]">Operating Hours Update</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label={`${f.name} day of week`}
+                  value={hoursDay[f.kind] ?? 1}
+                  onChange={(e) => setHoursDay((prev) => ({ ...prev, [f.kind]: Number(e.target.value) }))}
+                  className="rounded-lg border border-[var(--border)] bg-white px-2 py-1"
+                >
+                  {DAYS.map((d, idx) => (
+                    <option key={d} value={idx}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label={`${f.name} session period`}
+                  value={hoursPeriod[f.kind] ?? "MORNING"}
+                  onChange={(e) =>
+                    setHoursPeriod((prev) => ({ ...prev, [f.kind]: e.target.value as "MORNING" | "EVENING" }))
+                  }
+                  className="rounded-lg border border-[var(--border)] bg-white px-2 py-1"
+                >
+                  <option value="MORNING">MORNING</option>
+                  <option value="EVENING">EVENING</option>
+                </select>
+                <input
+                  type="time"
+                  value={hoursOpen[f.kind] ?? "06:00"}
+                  onChange={(e) => setHoursOpen((prev) => ({ ...prev, [f.kind]: e.target.value }))}
+                  className="rounded-lg border border-[var(--border)] bg-white px-2 py-1"
+                />
+                <span>to</span>
+                <input
+                  type="time"
+                  value={hoursClose[f.kind] ?? "10:00"}
+                  onChange={(e) => setHoursClose((prev) => ({ ...prev, [f.kind]: e.target.value }))}
+                  className="rounded-lg border border-[var(--border)] bg-white px-2 py-1"
+                />
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => saveFacility(f.kind, f.closed, true)}
+                  className="rounded-lg bg-[var(--navy-900)] px-2.5 py-1 font-semibold text-white hover:bg-[var(--stadium-blue)]"
+                >
+                  Save Hours
+                </button>
+              </div>
+              {f.schedules.length > 0 ? (
+                <p className="text-[11px] text-slate-600">
+                  Saved slots: {f.schedules.slice(0, 4).map((s) => `${DAYS[s.dayOfWeek]} ${s.period} ${s.opensAt}-${s.closesAt}`).join(" · ")}
+                </p>
+              ) : null}
+            </div>
+
+            {f.courts.length > 0 ? (
+              <div className="space-y-2 border-t border-[var(--border)] pt-3">
+                <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Individual Courts / Tables
+                </p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {f.courts.map((c) => (
+                    <div
+                      key={c.id}
+                      className="flex items-center justify-between rounded-xl border border-[var(--border)] px-3 py-2 text-xs"
+                    >
+                      <div>
+                        <p className="font-bold text-[var(--navy-900)]">
+                          {c.code} · {c.name}
+                        </p>
+                        <StatusPill status={c.status} />
+                      </div>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          disabled={busy || c.status === "BASKETBALL"}
+                          onClick={() => updateCourtStatus(c.id, "AVAILABLE")}
+                          className="rounded-lg border border-[var(--border)] px-2 py-1 font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"
+                        >
+                          Open
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || c.status === "BASKETBALL"}
+                          onClick={() => updateCourtStatus(c.id, "MAINTENANCE")}
+                          className="rounded-lg border border-[var(--border)] px-2 py-1 font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-40"
+                        >
+                          Maint.
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
 
             <div className="flex flex-wrap gap-2">
               <button
@@ -177,7 +379,7 @@ export function FacilitiesAdminClient({
           >
             {staffUsers.map((u) => (
               <option key={u.id} value={u.id}>
-                {u.name} ({u.role})
+                {u.name} ({roleLabel(u.role)})
               </option>
             ))}
           </select>

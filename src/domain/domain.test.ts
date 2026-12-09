@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   assertMaxPlayers,
   assertTransition,
+  canApproveJoinRequest,
   canStartGame,
   canTransition,
+  formatBadmintonVacancyText,
+  isValidRoomPinFormat,
+  normalizeRoomPin,
   openSlots,
   statusAfterRosterChange,
 } from "./game-state";
@@ -20,7 +24,16 @@ import {
   verifyOrderSignature,
   verifyWebhookSignature,
 } from "./payments";
-import { assertCan, can, canAssignRole } from "./permissions";
+import {
+  ACTIONS,
+  assertCan,
+  can,
+  canAssignRole,
+  canManageAccount,
+  hasPermission,
+  isManagementRole,
+  roleLabel,
+} from "./permissions";
 import { isStatusStale } from "./staleness";
 import { cleanText, safeNextPath } from "./text";
 import { addDays, isSlotInPast, kolkataParts, scheduledStart } from "./time";
@@ -227,5 +240,157 @@ describe("overlap, time, staleness, text & payment signatures", () => {
     expect(safeNextPath("//evil.com", "/portal")).toBe("/portal");
     expect(safeNextPath("/\\evil.com", "/portal")).toBe("/portal");
     expect(safeNextPath("/portal\nSet-Cookie:x", "/portal")).toBe("/portal");
+  });
+});
+
+describe("Badminton Room PIN & vacancy helpers", () => {
+  it("normalizes and validates 4–6 digit numeric Room PINs", () => {
+    expect(normalizeRoomPin(" 482 716 ")).toBe("482716");
+    expect(isValidRoomPinFormat("4827")).toBe(true);
+    expect(isValidRoomPinFormat("482716")).toBe(true);
+    expect(isValidRoomPinFormat("123")).toBe(false);
+    expect(isValidRoomPinFormat("1234567")).toBe(false);
+    expect(isValidRoomPinFormat("48ab16")).toBe(false);
+  });
+
+  it("enforces organizer, moderator, and teamApproval join-request permissions", () => {
+    expect(
+      canApproveJoinRequest({
+        actorId: "org",
+        actorIsModerator: false,
+        organizerId: "org",
+        teamApproval: false,
+        confirmedParticipantIds: ["org"],
+        targetUserId: "req",
+      }),
+    ).toBe(true);
+
+    expect(
+      canApproveJoinRequest({
+        actorId: "mate",
+        actorIsModerator: false,
+        organizerId: "org",
+        teamApproval: false,
+        confirmedParticipantIds: ["org", "mate"],
+        targetUserId: "req",
+      }),
+    ).toBe(false);
+
+    expect(
+      canApproveJoinRequest({
+        actorId: "mate",
+        actorIsModerator: false,
+        organizerId: "org",
+        teamApproval: true,
+        confirmedParticipantIds: ["org", "mate"],
+        targetUserId: "req",
+      }),
+    ).toBe(true);
+
+    expect(
+      canApproveJoinRequest({
+        actorId: "req",
+        actorIsModerator: false,
+        organizerId: "org",
+        teamApproval: true,
+        confirmedParticipantIds: ["org", "req"],
+        targetUserId: "req",
+      }),
+    ).toBe(false);
+
+    expect(
+      canApproveJoinRequest({
+        actorId: "outsider",
+        actorIsModerator: false,
+        organizerId: "org",
+        teamApproval: true,
+        confirmedParticipantIds: ["org"],
+        targetUserId: "req",
+      }),
+    ).toBe(false);
+  });
+
+  it("formats clear singles and doubles vacancy text with date and time", () => {
+    const singles = formatBadmintonVacancyText({
+      gameType: "SINGLES",
+      openSlots: 1,
+      dateLabel: "14 Nov 2026",
+      period: "MORNING",
+      startTime: "07:00",
+    });
+    expect(singles.title).toContain("Badminton Singles Vacancy");
+    expect(singles.body).toContain("Looking for an opponent for Badminton Singles.");
+    expect(singles.body).toContain("14 Nov 2026");
+    expect(singles.body).toContain("07:00 IST");
+
+    const doublesOne = formatBadmintonVacancyText({
+      gameType: "DOUBLES",
+      openSlots: 1,
+      dateLabel: "14 Nov 2026",
+      period: "EVENING",
+      startTime: "18:30",
+    });
+    expect(doublesOne.body).toContain("1 player required for Badminton Doubles.");
+
+    const doublesTwo = formatBadmintonVacancyText({
+      gameType: "DOUBLES",
+      openSlots: 2,
+      dateLabel: "14 Nov 2026",
+      period: "EVENING",
+      startTime: null,
+    });
+    expect(doublesTwo.body).toContain("2 players needed for a Badminton Doubles match.");
+  });
+
+  it("enforces complete Owner, Manager, Staff, and Member RBAC matrix and hierarchy", () => {
+    expect(roleLabel("MEMBER")).toBe("Member");
+    expect(roleLabel("STAFF")).toBe("Staff");
+    expect(roleLabel("ADMINISTRATOR")).toBe("Manager");
+    expect(roleLabel("SUPER_ADMINISTRATOR")).toBe("Owner");
+    expect(isManagementRole("ADMINISTRATOR")).toBe(true);
+    expect(isManagementRole("SUPER_ADMINISTRATOR")).toBe(true);
+    expect(isManagementRole("STAFF")).toBe(false);
+
+    // Owner holds all defined actions
+    for (const action of ACTIONS) {
+      expect(can("SUPER_ADMINISTRATOR", action)).toBe(true);
+    }
+
+    // Manager holds operational & moderation permissions, never Owner-exclusive settings/roles/financials
+    expect(can("ADMINISTRATOR", "members.manage")).toBe(true);
+    expect(can("ADMINISTRATOR", "payments.verify")).toBe(true);
+    expect(can("ADMINISTRATOR", "staff.manage")).toBe(true);
+    expect(can("ADMINISTRATOR", "events.manage")).toBe(true);
+    expect(can("ADMINISTRATOR", "settings.critical")).toBe(false);
+    expect(can("ADMINISTRATOR", "admins.manage")).toBe(false);
+    expect(can("ADMINISTRATOR", "audit.read")).toBe(false);
+    expect(can("ADMINISTRATOR", "reports.financial")).toBe(false);
+    expect(can("ADMINISTRATOR", "payments.refund")).toBe(false);
+    expect(can("ADMINISTRATOR", "staff.create")).toBe(false);
+
+    // Staff holds floor operations only unless deskPaymentAuthorized is delegated
+    expect(can("STAFF", "courts.update")).toBe(true);
+    expect(can("STAFF", "checkin.verify")).toBe(true);
+    expect(can("STAFF", "customer.status_view")).toBe(true);
+    expect(can("STAFF", "issues.report")).toBe(true);
+    expect(can("STAFF", "attendance.view")).toBe(true);
+    expect(can("STAFF", "payments.verify")).toBe(false);
+    expect(hasPermission({ role: "STAFF", deskPaymentAuthorized: false }, "payments.verify")).toBe(false);
+    expect(hasPermission({ role: "STAFF", deskPaymentAuthorized: true }, "payments.verify")).toBe(true);
+    expect(hasPermission({ role: "MEMBER", deskPaymentAuthorized: true }, "payments.verify")).toBe(false);
+
+    // Account management & role assignment hierarchy
+    expect(canManageAccount("SUPER_ADMINISTRATOR", "ADMINISTRATOR", false)).toBe(true);
+    expect(canManageAccount("SUPER_ADMINISTRATOR", "SUPER_ADMINISTRATOR", false)).toBe(true);
+    expect(canManageAccount("SUPER_ADMINISTRATOR", "SUPER_ADMINISTRATOR", true)).toBe(false);
+    expect(canManageAccount("ADMINISTRATOR", "MEMBER", false)).toBe(true);
+    expect(canManageAccount("ADMINISTRATOR", "STAFF", false)).toBe(true);
+    expect(canManageAccount("ADMINISTRATOR", "ADMINISTRATOR", false)).toBe(false);
+    expect(canManageAccount("ADMINISTRATOR", "SUPER_ADMINISTRATOR", false)).toBe(false);
+    expect(canManageAccount("STAFF", "MEMBER", false)).toBe(false);
+    expect(() => assertCan("MEMBER", "customer.status_view")).toThrow();
+    expect(canAssignRole("ADMINISTRATOR", "ADMINISTRATOR", "MEMBER", false)).toBe(false);
+    expect(canAssignRole("ADMINISTRATOR", "MEMBER", "ADMINISTRATOR", false)).toBe(false);
+    expect(canAssignRole("SUPER_ADMINISTRATOR", "MEMBER", "ADMINISTRATOR", false)).toBe(true);
   });
 });

@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { canManageAccount } from "@/domain/permissions";
 import { prisma } from "@/lib/db";
 import { audit } from "@/server/audit";
-import { assertSameOrigin, jsonError, requireAction } from "@/server/guards";
+import { AppError, ForbiddenError } from "@/server/errors";
+import { assertSameOrigin, clientIpFromRequest, jsonError, requireAction } from "@/server/guards";
 
 const assignmentSchema = z.object({
   userId: z.string().min(1),
@@ -16,6 +18,12 @@ export async function POST(request: Request) {
     const actor = await requireAction("staff.manage");
     const body = assignmentSchema.parse(await request.json());
 
+    const target = await prisma.user.findUnique({ where: { id: body.userId }, select: { id: true, role: true } });
+    if (!target) throw new AppError("Staff user not found.", 404);
+    if (actor.role !== "SUPER_ADMINISTRATOR" && !canManageAccount(actor.role, target.role, actor.id === target.id)) {
+      throw new ForbiddenError("Managers can only change facility assignments for Staff accounts.");
+    }
+
     if (body.action === "ASSIGN") {
       await prisma.staffAssignment.upsert({
         where: { userId_facilityId: { userId: body.userId, facilityId: body.facilityId } },
@@ -28,7 +36,9 @@ export async function POST(request: Request) {
       });
     }
 
-    await audit(actor.id, "staff.assignment", "StaffAssignment", body.userId, body);
+    await audit(actor.id, "staff.assignment", "StaffAssignment", body.userId, body, {
+      ipAddress: clientIpFromRequest(request),
+    });
     return NextResponse.json({ ok: true });
   } catch (error) {
     return jsonError(error);

@@ -76,20 +76,37 @@ export default async function HomePage() {
 
           <div className="lg:col-span-6">
             <div className="relative overflow-hidden rounded-3xl border border-white/15 shadow-2xl">
-              <Image
-                src="/images/hero-badminton.jpg"
-                alt="Indoor badminton stadium courts with overhead arena lighting"
-                width={1280}
-                height={720}
-                priority
-                className="aspect-video w-full object-cover"
-              />
+              {settings["stadium.hero_image_url"]?.startsWith("http") ? (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={settings["stadium.hero_image_url"]}
+                  alt="Indoor badminton stadium courts with overhead arena lighting"
+                  className="aspect-video w-full object-cover"
+                />
+              ) : (
+                <Image
+                  src={settings["stadium.hero_image_url"] || "/images/hero-badminton.jpg"}
+                  alt="Indoor badminton stadium courts with overhead arena lighting"
+                  width={1280}
+                  height={720}
+                  priority
+                  className="aspect-video w-full object-cover"
+                />
+              )}
             </div>
           </div>
         </div>
       </section>
 
       <div className="mx-auto max-w-7xl space-y-16 px-4 py-12 sm:px-6">
+        {settings["stadium.banner_title"] || settings["stadium.banner_body"] ? (
+          <AlertBanner
+            tone="info"
+            title={settings["stadium.banner_title"] || "Stadium Notice"}
+            body={settings["stadium.banner_body"] || undefined}
+          />
+        ) : null}
+
         {snapshot.activeBasketball ? (
           <AlertBanner
             tone="warning"

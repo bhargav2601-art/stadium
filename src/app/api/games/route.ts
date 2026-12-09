@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { can } from "@/domain/permissions";
 import { dateFromIso } from "@/domain/time";
 import { prisma } from "@/lib/db";
 import { createGame } from "@/server/games";
@@ -15,16 +16,18 @@ const createGameSchema = z.object({
   playStyle: z.enum(["CASUAL", "COMPETITIVE"]).nullable().optional(),
   maxPlayers: z.number().int().min(2).max(4),
   joinMode: z.enum(["OPEN", "APPROVAL"]),
+  teamApproval: z.boolean().optional(),
   description: z.string().trim().max(400).nullable().optional(),
 });
 
 export async function GET(request: Request) {
   try {
-    await requireUser();
+    const user = await requireUser();
     const url = new URL(request.url);
     const sport = url.searchParams.get("sport");
     const status = url.searchParams.get("status");
     const date = url.searchParams.get("date");
+    const isStaffOrAdmin = can(user.role, "courts.update") || can(user.role, "games.moderate");
 
     const games = await prisma.game.findMany({
       where: {
@@ -46,7 +49,17 @@ export async function GET(request: Request) {
       take: 60,
     });
 
-    return NextResponse.json({ games });
+    const sanitizedGames = games.map((g) => {
+      const isParticipant =
+        g.organizerId === user.id ||
+        g.participants.some((p) => p.userId === user.id && p.status === "CONFIRMED");
+      return {
+        ...g,
+        roomPin: isParticipant || isStaffOrAdmin ? g.roomPin : null,
+      };
+    });
+
+    return NextResponse.json({ games: sanitizedGames });
   } catch (error) {
     return jsonError(error);
   }

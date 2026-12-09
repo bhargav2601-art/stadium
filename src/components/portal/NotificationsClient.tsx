@@ -17,6 +17,7 @@ type NotificationItem = {
 };
 
 const MUTE_OPTIONS = [
+  "GAME_VACANCY",
   "GAME_REMINDER",
   "PLAYER_JOINED",
   "WAITLIST_OFFER",
@@ -111,7 +112,7 @@ export function NotificationsClient({
                 </div>
                 {n.href ? (
                   <Link href={n.href} className="mt-2 inline-block text-xs font-semibold text-[var(--stadium-blue)] hover:underline">
-                    Open related page →
+                    {n.href.startsWith("/portal/games/") ? "View Game →" : "Open related page →"}
                   </Link>
                 ) : null}
               </div>

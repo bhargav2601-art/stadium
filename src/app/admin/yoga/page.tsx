@@ -26,6 +26,7 @@ export default async function AdminYogaPage() {
   return (
     <PortalShell
       section="admin"
+      role={user.role}
       title="Morning Yoga Administration"
       subtitle="Schedule morning-only yoga sessions and monitor registration capacity."
     >

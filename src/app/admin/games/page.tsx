@@ -1,13 +1,11 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
+import { GamesAdminClient } from "@/components/admin/GamesAdminClient";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { Badge, Card, StatusPill } from "@/components/ui/primitives";
 import { can } from "@/domain/permissions";
 import { prisma } from "@/lib/db";
-import { formatDay } from "@/lib/format";
 import { getCurrentUser } from "@/server/guards";
 
-export const metadata = { title: "Admin Games Moderation" };
+export const metadata = { title: "Games & Matchmaking Operations" };
 
 export default async function AdminGamesPage() {
   const user = await getCurrentUser();
@@ -17,46 +15,46 @@ export default async function AdminGamesPage() {
   const games = await prisma.game.findMany({
     include: {
       organizer: { select: { name: true } },
-      participants: { where: { status: "CONFIRMED" }, select: { id: true } },
+      participants: {
+        where: { status: { in: ["CONFIRMED", "REQUESTED"] } },
+        include: { user: { select: { id: true, name: true } } },
+        orderBy: { joinedAt: "asc" },
+      },
       waitlist: { where: { status: { in: ["WAITING", "OFFERED"] } }, select: { id: true } },
     },
     orderBy: [{ date: "desc" }, { createdAt: "desc" }],
-    take: 80,
+    take: 100,
   });
 
   return (
     <PortalShell
       section="admin"
-      title="Matchmaking Games Oversight"
-      subtitle="Inspect active, full, waitlisted, and historical games or open any game room to intervene."
+      role={user.role}
+      title="Matchmaking & Game Operations"
+      subtitle="Monitor active, upcoming, and historical games, review pending join requests, export game logs, and inspect Room PINs with full audit tracking. Physical courts stay first-come-first-served."
     >
-      <div className="space-y-3">
-        {games.map((g) => (
-          <Card key={g.id} className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge tone="navy">{g.sport.replace("_", " ")}</Badge>
-                <Badge tone="blue">{g.gameType}</Badge>
-                <StatusPill status={g.status} />
-                <span className="text-sm font-bold text-[var(--navy-900)]">
-                  {formatDay(g.date)} · {g.period}
-                  {g.startTime ? ` (${g.startTime})` : ""}
-                </span>
-              </div>
-              <p className="mt-1 text-xs text-[var(--muted)]">
-                Organizer: {g.organizer.name} · {g.participants.length}/{g.maxPlayers} confirmed ·{" "}
-                {g.waitlist.length} waiting
-              </p>
-            </div>
-            <Link
-              href={`/portal/games/${g.id}`}
-              className="inline-flex min-h-[38px] items-center rounded-lg border border-[var(--border)] bg-white px-3 text-xs font-semibold text-[var(--navy-900)] hover:border-[var(--stadium-blue)]"
-            >
-              Manage Room →
-            </Link>
-          </Card>
-        ))}
-      </div>
+      <GamesAdminClient
+        games={games.map((g) => {
+          const confirmed = g.participants.filter((p) => p.status === "CONFIRMED");
+          const requested = g.participants.filter((p) => p.status === "REQUESTED");
+          return {
+            id: g.id,
+            sport: g.sport,
+            gameType: g.gameType,
+            joinMode: g.joinMode,
+            status: g.status,
+            date: g.date.toISOString(),
+            period: g.period,
+            startTime: g.startTime,
+            maxPlayers: g.maxPlayers,
+            hasRoomPin: Boolean(g.roomPin),
+            organizerName: g.organizer.name,
+            confirmedPlayers: confirmed.map((p) => ({ id: p.id, name: p.user.name })),
+            pendingRequests: requested.map((p) => ({ id: p.id, name: p.user.name })),
+            waitlistCount: g.waitlist.length,
+          };
+        })}
+      />
     </PortalShell>
   );
 }

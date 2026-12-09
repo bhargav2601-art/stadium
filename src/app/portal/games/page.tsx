@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { PortalShell } from "@/components/layout/PortalShell";
 import { GamesClient } from "@/components/portal/GamesClient";
 import { canUseFacilities } from "@/domain/membership";
+import { can } from "@/domain/permissions";
 import { kolkataParts } from "@/domain/time";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/server/guards";
@@ -14,6 +15,7 @@ export default async function GamesPage() {
 
   const membershipStatus = user.membership?.status ?? "PENDING";
   const playable = canUseFacilities(membershipStatus);
+  const isStaffOrAdmin = can(user.role, "courts.update") || can(user.role, "games.moderate");
   const { date: defaultDate } = kolkataParts();
 
   const games = await prisma.game.findMany({
@@ -43,30 +45,38 @@ export default async function GamesPage() {
         playable={playable}
         membershipStatus={membershipStatus}
         defaultDate={defaultDate}
-        games={games.map((g) => ({
-          id: g.id,
-          sport: g.sport,
-          gameType: g.gameType,
-          date: g.date.toISOString(),
-          period: g.period,
-          startTime: g.startTime,
-          skillLevel: g.skillLevel,
-          playStyle: g.playStyle,
-          maxPlayers: g.maxPlayers,
-          joinMode: g.joinMode,
-          status: g.status,
-          description: g.description,
-          organizerId: g.organizerId,
-          organizer: g.organizer,
-          participants: g.participants,
-          waitlist: g.waitlist.map((w) => ({
-            id: w.id,
-            userId: w.userId,
-            position: w.position,
-            status: w.status,
-            offerExpiresAt: w.offerExpiresAt ? w.offerExpiresAt.toISOString() : null,
-          })),
-        }))}
+        games={games.map((g) => {
+          const canSeePin =
+            isStaffOrAdmin ||
+            g.organizerId === user.id ||
+            g.participants.some((p) => p.userId === user.id && p.status === "CONFIRMED");
+          return {
+            id: g.id,
+            sport: g.sport,
+            gameType: g.gameType,
+            date: g.date.toISOString(),
+            period: g.period,
+            startTime: g.startTime,
+            skillLevel: g.skillLevel,
+            playStyle: g.playStyle,
+            maxPlayers: g.maxPlayers,
+            joinMode: g.joinMode,
+            teamApproval: g.teamApproval,
+            roomPin: canSeePin ? g.roomPin : null,
+            status: g.status,
+            description: g.description,
+            organizerId: g.organizerId,
+            organizer: g.organizer,
+            participants: g.participants,
+            waitlist: g.waitlist.map((w) => ({
+              id: w.id,
+              userId: w.userId,
+              position: w.position,
+              status: w.status,
+              offerExpiresAt: w.offerExpiresAt ? w.offerExpiresAt.toISOString() : null,
+            })),
+          };
+        })}
       />
     </PortalShell>
   );

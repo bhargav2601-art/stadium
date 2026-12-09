@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { AlertBanner, Badge, Card, StatusPill } from "@/components/ui/primitives";
+import { canManageAccount, roleLabel, type Role } from "@/domain/permissions";
 import { formatWhen } from "@/lib/format";
 
 type MemberRow = {
@@ -10,8 +12,9 @@ type MemberRow = {
   name: string;
   email: string;
   phone: string | null;
-  role: string;
+  role: Role;
   blocked: boolean;
+  deskPaymentAuthorized: boolean;
   membershipStatus: string;
   expiresAt: string | null;
   noShowCount: number;
@@ -20,15 +23,22 @@ type MemberRow = {
 
 export function MembersClient({
   currentUserId,
+  actorRole,
   canAssignAdminRoles,
+  initialSearch = "",
+  initialFilter = "ALL",
   members,
 }: {
   currentUserId: string;
+  actorRole: Role;
   canAssignAdminRoles: boolean;
+  initialSearch?: string;
+  initialFilter?: string;
   members: MemberRow[];
 }) {
   const router = useRouter();
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(initialSearch);
+  const [accountFilter, setAccountFilter] = useState(initialFilter);
   const [flaggedOnly, setFlaggedOnly] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
@@ -37,10 +47,19 @@ export function MembersClient({
     const q = search.trim().toLowerCase();
     return members.filter((m) => {
       if (flaggedOnly && !m.flaggedForReview && m.noShowCount === 0) return false;
+      if (accountFilter === "ACTIVE") {
+        if (m.blocked || !["ACTIVE", "EXPIRING_SOON"].includes(m.membershipStatus)) return false;
+      } else if (accountFilter === "INACTIVE") {
+        if (!m.blocked && ["ACTIVE", "EXPIRING_SOON"].includes(m.membershipStatus)) return false;
+      }
       if (!q) return true;
-      return m.name.toLowerCase().includes(q) || m.email.toLowerCase().includes(q);
+      return (
+        m.name.toLowerCase().includes(q) ||
+        m.email.toLowerCase().includes(q) ||
+        (m.phone?.toLowerCase().includes(q) ?? false)
+      );
     });
-  }, [members, search, flaggedOnly]);
+  }, [members, search, accountFilter, flaggedOnly]);
 
   async function patchMember(id: string, body: object, okText: string) {
     setFeedback(null);
@@ -77,9 +96,19 @@ export function MembersClient({
           aria-label="Search members"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search name or email..."
-          className="min-w-[240px] flex-1 rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm"
+          placeholder="Search name, email, or phone..."
+          className="min-w-[220px] flex-1 rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm"
         />
+        <select
+          aria-label="Account status filter"
+          value={accountFilter}
+          onChange={(e) => setAccountFilter(e.target.value)}
+          className="rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm font-medium text-slate-700"
+        >
+          <option value="ALL">All Accounts</option>
+          <option value="ACTIVE">Active Accounts</option>
+          <option value="INACTIVE">Inactive / Expired / Blocked</option>
+        </select>
         <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
           <input
             type="checkbox"
@@ -89,18 +118,41 @@ export function MembersClient({
           />
           Flagged / No-Show only
         </label>
+        <div className="flex items-center gap-2">
+          <a
+            href="/api/admin/reports/export?dataset=members&format=csv"
+            className="inline-flex min-h-[36px] items-center rounded-xl border border-[var(--border)] bg-slate-50 px-3 text-xs font-semibold text-[var(--navy-900)] hover:bg-slate-100"
+          >
+            Export CSV
+          </a>
+          <a
+            href="/api/admin/reports/export?dataset=members&format=xlsx"
+            className="inline-flex min-h-[36px] items-center rounded-xl border border-[var(--border)] bg-slate-50 px-3 text-xs font-semibold text-[var(--navy-900)] hover:bg-slate-100"
+          >
+            Export Excel
+          </a>
+        </div>
       </div>
 
       <div className="space-y-3">
         {visible.map((m) => {
           const isSelf = m.id === currentUserId;
+          const canManage = canManageAccount(actorRole, m.role, isSelf);
           return (
             <Card key={m.id} className="space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-base font-bold text-[var(--navy-900)]">{m.name}</h2>
-                    <Badge tone="navy">{m.role}</Badge>
+                    <Link
+                      href={`/admin/members/${m.id}`}
+                      className="text-base font-bold text-[var(--navy-900)] hover:text-[var(--stadium-blue)] hover:underline"
+                    >
+                      {m.name}
+                    </Link>
+                    <Badge tone="navy">{roleLabel(m.role)}</Badge>
+                    {m.role === "STAFF" && m.deskPaymentAuthorized ? (
+                      <Badge tone="green">Desk Pay Authorized</Badge>
+                    ) : null}
                     <StatusPill status={m.membershipStatus} />
                     {m.blocked ? <Badge tone="red">BLOCKED</Badge> : null}
                     {m.flaggedForReview ? <Badge tone="amber">FLAGGED NO-SHOW</Badge> : null}
@@ -112,7 +164,7 @@ export function MembersClient({
                   </p>
                 </div>
 
-                {!isSelf ? (
+                {canManage ? (
                   <div className="flex flex-wrap items-center gap-2">
                     <select
                       aria-label={`Role for ${m.name}`}
@@ -121,13 +173,28 @@ export function MembersClient({
                       onChange={(e) => patchMember(m.id, { role: e.target.value }, `Role updated for ${m.name}.`)}
                       className="rounded-lg border border-[var(--border)] bg-white px-2.5 py-1.5 text-xs font-semibold"
                     >
-                      <option value="MEMBER">MEMBER</option>
-                      <option value="STAFF">STAFF</option>
-                      {canAssignAdminRoles ? <option value="ADMINISTRATOR">ADMINISTRATOR</option> : null}
-                      {canAssignAdminRoles ? (
-                        <option value="SUPER_ADMINISTRATOR">SUPER_ADMINISTRATOR</option>
-                      ) : null}
+                      <option value="MEMBER">Member</option>
+                      <option value="STAFF">Staff</option>
+                      {canAssignAdminRoles ? <option value="ADMINISTRATOR">Manager</option> : null}
+                      {canAssignAdminRoles ? <option value="SUPER_ADMINISTRATOR">Owner</option> : null}
                     </select>
+
+                    {canAssignAdminRoles && m.role === "STAFF" ? (
+                      <button
+                        type="button"
+                        disabled={busyId === m.id}
+                        onClick={() =>
+                          patchMember(
+                            m.id,
+                            { deskPaymentAuthorized: !m.deskPaymentAuthorized },
+                            `${m.deskPaymentAuthorized ? "Revoked" : "Granted"} desk payment verification for ${m.name}.`,
+                          )
+                        }
+                        className="min-h-[34px] rounded-lg border border-[var(--border)] bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        {m.deskPaymentAuthorized ? "Revoke Desk Pay" : "Authorize Desk Pay"}
+                      </button>
+                    ) : null}
 
                     <button
                       type="button"
@@ -188,7 +255,9 @@ export function MembersClient({
                     </button>
                   </div>
                 ) : (
-                  <span className="text-xs font-medium text-slate-400">Your Account</span>
+                  <span className="text-xs font-medium text-slate-400">
+                    {isSelf ? "Your Account" : "Higher / Peer Tier"}
+                  </span>
                 )}
               </div>
             </Card>

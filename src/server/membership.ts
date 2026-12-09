@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import type { Tx } from "@/lib/db";
 import { AppError } from "@/server/errors";
 import { getSettings } from "@/server/settings";
+import { notifyUsers } from "@/server/notifications";
 
 export async function syncMembership(userId: string, tx: Tx | typeof prisma = prisma) {
   const membership = await tx.membership.findUnique({ where: { userId } });
@@ -59,4 +60,53 @@ export async function activateMembership(input: {
 
 export function purposeFor(startedAt: Date | null) {
   return paymentPurpose(startedAt);
+}
+
+/** Syncs expiring/expired memberships and dispatches deduplicated daily reminder notifications. */
+export async function sendExpiryReminderNotifications() {
+  const settings = await getSettings();
+  const soonDays = Number(settings["membership.expiry_soon_days"]);
+  const graceDays = Number(settings["membership.grace_days"]);
+  const now = new Date();
+  const dayKey = now.toISOString().slice(0, 10);
+
+  const memberships = await prisma.membership.findMany({
+    where: { status: { in: ["ACTIVE", "EXPIRING_SOON"] }, expiresAt: { not: null } },
+    select: { id: true, userId: true, status: true, expiresAt: true },
+  });
+
+  let notified = 0;
+  for (const m of memberships) {
+    const resolved = resolveMembershipStatus({
+      status: m.status,
+      expiresAt: m.expiresAt,
+      now,
+      soonDays,
+      graceDays,
+    });
+    if (resolved !== m.status) {
+      await prisma.membership.update({ where: { id: m.id }, data: { status: resolved } });
+    }
+    if ((resolved === "EXPIRING_SOON" || resolved === "EXPIRED") && m.expiresAt) {
+      const expiryLabel = m.expiresAt.toLocaleDateString("en-IN", {
+        dateStyle: "medium",
+        timeZone: "Asia/Kolkata",
+      });
+      const res = await notifyUsers([m.userId], {
+        type: "MEMBERSHIP_EXPIRY",
+        title:
+          resolved === "EXPIRED"
+            ? "Your stadium membership has expired"
+            : "Your stadium membership expires soon",
+        body:
+          resolved === "EXPIRED"
+            ? `Your membership expired on ${expiryLabel}. Renew in Member Portal to keep court and matchmaking access.`
+            : `Your membership expires on ${expiryLabel}. Renew early so your uninterrupted play days roll forward cleanly.`,
+        href: "/portal/membership",
+        dedupeKey: `expiry:${m.id}:${resolved}:${dayKey}`,
+      });
+      notified += res.created;
+    }
+  }
+  return { checked: memberships.length, notified };
 }

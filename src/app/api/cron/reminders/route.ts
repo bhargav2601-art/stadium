@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { signaturesMatch } from "@/domain/payments";
 import { processGameRemindersAndExpiries } from "@/server/games";
 import { jsonError } from "@/server/guards";
+import { sendExpiryReminderNotifications } from "@/server/membership";
 
 export async function POST(request: Request) {
   try {
@@ -15,8 +16,11 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
     }
 
-    const summary = await processGameRemindersAndExpiries();
-    return NextResponse.json(summary);
+    const [gameSummary, expirySummary] = await Promise.all([
+      processGameRemindersAndExpiries(),
+      sendExpiryReminderNotifications(),
+    ]);
+    return NextResponse.json({ ...gameSummary, membershipExpiry: expirySummary });
   } catch (error) {
     return jsonError(error);
   }

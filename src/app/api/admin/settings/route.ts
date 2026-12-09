@@ -17,6 +17,13 @@ const PRICING_KEYS = new Set<string>([
   "membership.period_days",
 ]);
 
+const URL_KEYS = new Set<string>([
+  "stadium.hero_image_url",
+  "stadium.social_instagram",
+  "stadium.social_youtube",
+  "stadium.social_x",
+]);
+
 export async function PATCH(request: Request) {
   try {
     assertSameOrigin(request);
@@ -29,10 +36,17 @@ export async function PATCH(request: Request) {
     const sanitized: Partial<Record<SettingKey, string>> = {};
     for (const [key, value] of Object.entries(body.entries)) {
       if (!(key in SETTING_DEFAULTS)) continue;
-      if (PRICING_KEYS.has(key) && (!/^\d+$/.test(value) || Number(value) <= 0)) {
+      const trimmed = value.trim();
+      if (PRICING_KEYS.has(key) && (!/^\d+$/.test(trimmed) || Number(trimmed) <= 0)) {
         return NextResponse.json({ error: `Invalid numeric value for ${key}.` }, { status: 400 });
       }
-      sanitized[key as SettingKey] = value.trim();
+      if (URL_KEYS.has(key) && trimmed.length > 0 && !/^(\/|https?:\/\/)/i.test(trimmed)) {
+        return NextResponse.json(
+          { error: `Invalid URL for ${key}. Use https:// or a local / path.` },
+          { status: 400 },
+        );
+      }
+      sanitized[key as SettingKey] = trimmed;
     }
 
     await updateSettings(sanitized);

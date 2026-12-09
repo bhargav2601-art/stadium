@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, type FormEvent } from "react";
+import { KeyRound } from "lucide-react";
 import { ModalDialog } from "@/components/ui/ModalDialog";
 import { AlertBanner, Badge, Card, EmptyState, StatusPill } from "@/components/ui/primitives";
 import { formatDay } from "@/lib/format";
@@ -18,6 +19,8 @@ export type GameListItem = {
   playStyle: string | null;
   maxPlayers: number;
   joinMode: string;
+  teamApproval?: boolean;
+  roomPin?: string | null;
   status: string;
   description: string | null;
   organizerId: string;
@@ -72,8 +75,36 @@ export function GamesClient({
   const [skillLevel, setSkillLevel] = useState<"" | "BEGINNER" | "INTERMEDIATE" | "ADVANCED">("INTERMEDIATE");
   const [playStyle, setPlayStyle] = useState<"" | "CASUAL" | "COMPETITIVE">("CASUAL");
   const [joinMode, setJoinMode] = useState<"OPEN" | "APPROVAL">("OPEN");
+  const [teamApproval, setTeamApproval] = useState(false);
   const [description, setDescription] = useState("");
   const [creating, setCreating] = useState(false);
+
+  const [pinInput, setPinInput] = useState("");
+  const [pinLoading, setPinLoading] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [pinMatch, setPinMatch] = useState<{
+    id: string;
+    roomPin: string;
+    sport: string;
+    gameType: string;
+    date: string;
+    period: string;
+    startTime: string | null;
+    skillLevel: string | null;
+    playStyle: string | null;
+    maxPlayers: number;
+    confirmedCount: number;
+    vacancies: number;
+    joinMode: string;
+    teamApproval: boolean;
+    status: string;
+    description: string | null;
+    organizer: { id: string; name: string };
+    myParticipantStatus: string | null;
+    canRequestJoin: boolean;
+    joinBlockedReason: string | null;
+  } | null>(null);
+  const [requestingPinGame, setRequestingPinGame] = useState(false);
 
   const filtered = useMemo(() => {
     return games.filter((g) => {
@@ -124,23 +155,90 @@ export function GamesClient({
           playStyle: playStyle || null,
           maxPlayers: gameType === "SINGLES" ? 2 : maxPlayers,
           joinMode,
+          teamApproval: sport === "BADMINTON" ? teamApproval : false,
           description: description.trim() ? description.trim() : null,
         }),
       });
-      const data = (await res.json()) as { error?: string; game?: { id: string } };
+      const data = (await res.json()) as { error?: string; game?: { id: string; roomPin?: string | null } };
       if (!res.ok || !data.game) {
         setFeedback({ tone: "error", text: data.error || "Could not create game." });
         return;
       }
       setModalOpen(false);
       setDescription("");
-      setFeedback({ tone: "success", text: "Game room created. Redirecting to room..." });
+      setTeamApproval(false);
+      setFeedback({
+        tone: "success",
+        text: data.game.roomPin
+          ? `Game room created (PIN ${data.game.roomPin}). Redirecting to room...`
+          : "Game room created. Redirecting to room...",
+      });
       router.push(`/portal/games/${data.game.id}`);
       router.refresh();
     } catch {
       setFeedback({ tone: "error", text: "Network error while creating game." });
     } finally {
       setCreating(false);
+    }
+  }
+
+  async function handlePinLookup(event: FormEvent) {
+    event.preventDefault();
+    setPinError(null);
+    setFeedback(null);
+    setPinLoading(true);
+    try {
+      const res = await fetch("/api/games/pin/lookup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: pinInput.trim() }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        setPinMatch(null);
+        setPinError(body.error ?? "Invalid or unavailable Room PIN.");
+        return;
+      }
+      setPinMatch(body.game ?? null);
+    } catch {
+      setPinMatch(null);
+      setPinError("Network error looking up Room PIN.");
+    } finally {
+      setPinLoading(false);
+    }
+  }
+
+  async function handlePinJoinRequest() {
+    if (!pinMatch) return;
+    setFeedback(null);
+    setRequestingPinGame(true);
+    try {
+      const res = await fetch(`/api/games/${pinMatch.id}/join`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requestOnly: true, roomPin: pinMatch.roomPin }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        setFeedback({ tone: "error", text: body.error ?? "Unable to submit join request." });
+        return;
+      }
+      setFeedback({ tone: "success", text: "Join request sent for approval!" });
+      setPinMatch((prev) =>
+        prev
+          ? {
+              ...prev,
+              myParticipantStatus: "REQUESTED",
+              canRequestJoin: false,
+              joinBlockedReason: "You already have a pending join request for this game.",
+            }
+          : null,
+      );
+      router.refresh();
+    } catch {
+      setFeedback({ tone: "error", text: "Network error submitting join request." });
+    } finally {
+      setRequestingPinGame(false);
     }
   }
 
@@ -251,6 +349,102 @@ export function GamesClient({
         </div>
       </div>
 
+      <Card className="space-y-3 border-[var(--border)] bg-white p-4">
+        <form onSubmit={handlePinLookup} className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2.5">
+            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-[var(--navy-900)]">
+              <KeyRound className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-[var(--navy-900)]">Join Badminton Game with Room PIN</h2>
+              <p className="text-xs text-[var(--muted)]">
+                Enter the 4–6 digit PIN shared by the organizer to preview the match and send a join request.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]{4,6}"
+              maxLength={6}
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              placeholder="Enter 4–6 digit PIN"
+              aria-label="Badminton Room PIN"
+              disabled={!playable}
+              className="min-h-[40px] w-40 rounded-xl border border-[var(--border)] bg-white px-3 text-sm font-semibold tracking-widest text-[var(--navy-900)] placeholder:tracking-normal placeholder:font-normal"
+            />
+            <button
+              type="submit"
+              disabled={!playable || pinLoading || pinInput.trim().length < 4}
+              className="min-h-[40px] rounded-xl bg-[var(--navy-900)] px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {pinLoading ? "Checking..." : "Find Game"}
+            </button>
+            {pinMatch ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setPinMatch(null);
+                  setPinError(null);
+                }}
+                className="min-h-[40px] rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+              >
+                Clear
+              </button>
+            ) : null}
+          </div>
+        </form>
+
+        {pinError ? <AlertBanner tone="error" title={pinError} /> : null}
+
+        {pinMatch ? (
+          <div className="flex flex-col justify-between gap-3 rounded-xl border border-[var(--border)] bg-slate-50 p-3.5 sm:flex-row sm:items-center">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone="lime">PIN: {pinMatch.roomPin}</Badge>
+                <Badge tone="blue">{pinMatch.gameType}</Badge>
+                <Badge tone="slate">
+                  {pinMatch.confirmedCount}/{pinMatch.maxPlayers} players
+                </Badge>
+                <StatusPill status={pinMatch.status} />
+              </div>
+              <p className="text-sm font-bold text-[var(--navy-900)]">
+                {formatDay(pinMatch.date)} · {pinMatch.period}
+                {pinMatch.startTime ? ` · ${pinMatch.startTime} IST` : ""}
+              </p>
+              <p className="text-xs text-[var(--muted)]">
+                Organizer: <span className="font-semibold text-[var(--ink)]">{pinMatch.organizer.name}</span>
+                {pinMatch.vacancies > 0 ? ` · Waiting for ${pinMatch.vacancies} player(s)` : " · No open slots"}
+                {pinMatch.skillLevel ? ` · ${pinMatch.skillLevel}` : ""}
+              </p>
+              {pinMatch.joinBlockedReason ? (
+                <p className="text-xs font-medium text-amber-800">{pinMatch.joinBlockedReason}</p>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {pinMatch.canRequestJoin ? (
+                <button
+                  type="button"
+                  disabled={!playable || requestingPinGame}
+                  onClick={handlePinJoinRequest}
+                  className="min-h-[40px] rounded-xl bg-[var(--stadium-blue)] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[var(--stadium-blue-hover)] disabled:opacity-50"
+                >
+                  {requestingPinGame ? "Requesting..." : "Request to Join"}
+                </button>
+              ) : null}
+              <Link
+                href={`/portal/games/${pinMatch.id}`}
+                className="inline-flex min-h-[40px] items-center rounded-xl border border-[var(--border)] bg-white px-3.5 text-xs font-semibold text-[var(--navy-900)] hover:bg-slate-50"
+              >
+                Open Room →
+              </Link>
+            </div>
+          </div>
+        ) : null}
+      </Card>
+
       {filtered.length === 0 ? (
         <EmptyState
           title="No matching games in this view"
@@ -284,6 +478,7 @@ export function GamesClient({
                       <Badge tone="navy">{game.sport.replace("_", " ")}</Badge>
                       <Badge tone="blue">{game.gameType}</Badge>
                       <Badge tone="slate">{game.joinMode === "APPROVAL" ? "Approval" : "Open"}</Badge>
+                      {game.roomPin ? <Badge tone="lime">PIN: {game.roomPin}</Badge> : null}
                     </div>
                     <StatusPill status={game.status} />
                   </div>
@@ -539,6 +734,23 @@ export function GamesClient({
               </select>
             </div>
           </div>
+
+          {sport === "BADMINTON" ? (
+            <div>
+              <label htmlFor="game-team-approval" className="block text-xs font-semibold text-[var(--navy-900)]">
+                Join Request Approval
+              </label>
+              <select
+                id="game-team-approval"
+                value={teamApproval ? "TEAM" : "ORGANISER"}
+                onChange={(e) => setTeamApproval(e.target.value === "TEAM")}
+                className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm"
+              >
+                <option value="ORGANISER">Organiser Only</option>
+                <option value="TEAM">Team Approval (Confirmed players can also approve)</option>
+              </select>
+            </div>
+          ) : null}
 
           <div>
             <label htmlFor="game-desc" className="block text-xs font-semibold text-[var(--navy-900)]">

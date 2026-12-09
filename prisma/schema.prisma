@@ -39,6 +39,7 @@ enum PaymentStatus {
   PAID
   FAILED
   REJECTED
+  REFUNDED
 }
 
 enum SkillLevel {
@@ -130,6 +131,7 @@ enum SessionPeriod {
 
 enum NotificationType {
   GAME_INVITATION
+  GAME_VACANCY
   GAME_JOIN_REQUEST
   JOIN_REQUEST_APPROVED
   JOIN_REQUEST_DECLINED
@@ -148,7 +150,16 @@ enum NotificationType {
   BASKETBALL_SCHEDULED
   FACILITY_CLOSURE
   STADIUM_ANNOUNCEMENT
+  EVENT_ANNOUNCEMENT
   MESSAGE
+}
+
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  CLOSED
+  COMPLETED
+  CANCELLED
 }
 
 enum IssueStatus {
@@ -164,23 +175,28 @@ enum ModerationStatus {
 }
 
 model User {
-  id           String   @id @default(cuid())
-  email        String   @unique
-  passwordHash String
-  role         Role     @default(MEMBER)
-  name         String
-  phone        String?
-  avatarUrl    String?
-  bio          String?
-  blocked      Boolean  @default(false)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id                    String   @id @default(cuid())
+  email                 String   @unique
+  passwordHash          String
+  role                  Role     @default(MEMBER)
+  name                  String
+  phone                 String?
+  avatarUrl             String?
+  bio                   String?
+  blocked               Boolean  @default(false)
+  deactivatedReason     String?
+  deskPaymentAuthorized Boolean  @default(false)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
 
   playerProfile          PlayerProfile?
   membership             Membership?
   sessions               Session[]
   payments               Payment[]
   verifiedPayments       Payment[]            @relation("PaymentVerifier")
+  refundedPayments       Payment[]            @relation("PaymentRefunder")
+  eventsCreated          StadiumEvent[]       @relation("EventCreator")
+  eventRegistrations     EventRegistration[]
   organizedGames         Game[]               @relation("GameOrganizer")
   participations         GameParticipant[]
   waitlistEntries        GameWaitlist[]
@@ -289,6 +305,13 @@ model Payment {
   verifiedAt         DateTime?
   receiptNumber      String?        @unique
   failureReason      String?
+  refundedAt         DateTime?
+  refundedById       String?
+  refundedBy         User?          @relation("PaymentRefunder", fields: [refundedById], references: [id])
+  refundReason       String?
+  refundReference    String?
+  providerRefundId   String?        @unique
+  refundMethod       String?
   createdAt          DateTime       @default(now())
   updatedAt          DateTime       @updatedAt
 
@@ -315,6 +338,7 @@ model Facility {
   name          String
   summary       String
   description   String
+  imageUrl      String?
   active        Boolean      @default(true)
   closed        Boolean      @default(false)
   closedReason  String?
@@ -421,43 +445,50 @@ model PlayerAvailability {
 }
 
 model Game {
-  id          String        @id @default(cuid())
-  sport       Sport
-  gameType    GameType
-  date        DateTime      @db.Date
-  period      SessionPeriod
-  startTime   String?
-  skillLevel  SkillLevel?
-  playStyle   PlayStyle?
-  maxPlayers  Int
-  joinMode    JoinMode      @default(OPEN)
-  status      GameStatus    @default(OPEN)
-  description String?
-  organizerId String
-  organizer   User          @relation("GameOrganizer", fields: [organizerId], references: [id])
-  startedAt   DateTime?
-  completedAt DateTime?
-  graceMinutes Int          @default(15)
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
-  participants GameParticipant[]
-  waitlist    GameWaitlist[]
-  attendance  GameAttendance[]
+  id            String        @id @default(cuid())
+  sport         Sport
+  gameType      GameType
+  date          DateTime      @db.Date
+  period        SessionPeriod
+  startTime     String?
+  skillLevel    SkillLevel?
+  playStyle     PlayStyle?
+  maxPlayers    Int
+  joinMode      JoinMode      @default(OPEN)
+  teamApproval  Boolean       @default(false)
+  roomPin       String?
+  vacancySerial Int           @default(0)
+  status        GameStatus    @default(OPEN)
+  description   String?
+  organizerId   String
+  organizer     User          @relation("GameOrganizer", fields: [organizerId], references: [id])
+  startedAt     DateTime?
+  completedAt   DateTime?
+  graceMinutes  Int           @default(15)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  participants  GameParticipant[]
+  waitlist      GameWaitlist[]
+  attendance    GameAttendance[]
 
   @@index([date, status, sport])
   @@index([organizerId])
+  @@index([roomPin])
   @@map("games")
 }
 
 model GameParticipant {
-  id        String            @id @default(cuid())
-  gameId    String
-  game      Game              @relation(fields: [gameId], references: [id], onDelete: Cascade)
-  userId    String
-  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
-  status    ParticipantStatus
-  joinedAt  DateTime          @default(now())
-  updatedAt DateTime          @updatedAt
+  id           String            @id @default(cuid())
+  gameId       String
+  game         Game              @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  userId       String
+  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status       ParticipantStatus
+  requestedAt  DateTime?
+  reviewedAt   DateTime?
+  reviewedById String?
+  joinedAt     DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
 
   @@unique([gameId, userId])
   @@index([userId, status])
@@ -562,9 +593,11 @@ model Notification {
   title     String
   body      String
   href      String?
+  dedupeKey String?
   readAt    DateTime?
   createdAt DateTime         @default(now())
 
+  @@unique([userId, dedupeKey])
   @@index([userId, readAt, createdAt])
   @@map("notifications")
 }
@@ -610,16 +643,20 @@ model StaffAssignment {
 }
 
 model AdminAuditLog {
-  id        String   @id @default(cuid())
-  actorId   String
-  actor     User     @relation("AuditActor", fields: [actorId], references: [id], onDelete: Restrict)
-  action    String
-  entity    String
-  entityId  String
-  metadata  Json
-  createdAt DateTime @default(now())
+  id          String   @id @default(cuid())
+  actorId     String
+  actor       User     @relation("AuditActor", fields: [actorId], references: [id], onDelete: Restrict)
+  action      String
+  entity      String
+  entityId    String
+  metadata    Json
+  beforeState Json?
+  afterState  Json?
+  ipAddress   String?
+  createdAt   DateTime @default(now())
 
   @@index([createdAt])
+  @@index([actorId, createdAt])
   @@index([entity, entityId])
   @@map("admin_audit_logs")
 }
@@ -672,4 +709,38 @@ model MemberReport {
 
   @@index([status])
   @@map("member_reports")
+}
+
+model StadiumEvent {
+  id                   String              @id @default(cuid())
+  title                String
+  sport                String
+  description          String
+  venue                String
+  startsAt             DateTime
+  endsAt               DateTime
+  registrationDeadline DateTime
+  capacity             Int?
+  status               EventStatus         @default(DRAFT)
+  createdById          String
+  createdBy            User                @relation("EventCreator", fields: [createdById], references: [id])
+  registrations        EventRegistration[]
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  @@index([status, startsAt])
+  @@map("stadium_events")
+}
+
+model EventRegistration {
+  id          String       @id @default(cuid())
+  eventId     String
+  event       StadiumEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cancelledAt DateTime?
+  createdAt   DateTime     @default(now())
+
+  @@unique([eventId, userId])
+  @@map("event_registrations")
 }

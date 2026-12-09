@@ -73,3 +73,51 @@ export function statusAfterRosterChange(input: {
 export function openSlots(count: number, max: number) {
   return Math.max(0, max - count);
 }
+
+export function normalizeRoomPin(raw: string) {
+  return raw.trim().replace(/\s+/g, "");
+}
+
+export function isValidRoomPinFormat(raw: string) {
+  return /^\d{4,6}$/.test(normalizeRoomPin(raw));
+}
+
+export function canApproveJoinRequest(input: {
+  actorId: string;
+  actorIsModerator: boolean;
+  organizerId: string;
+  teamApproval: boolean;
+  confirmedParticipantIds: string[];
+  targetUserId: string;
+}) {
+  if (input.actorIsModerator || input.actorId === input.organizerId) {
+    return true;
+  }
+  if (!input.teamApproval) {
+    return false;
+  }
+  if (input.actorId === input.targetUserId) {
+    return false;
+  }
+  return input.confirmedParticipantIds.includes(input.actorId);
+}
+
+export function formatBadmintonVacancyText(input: {
+  gameType: GameType;
+  openSlots: number;
+  dateLabel: string;
+  period: "MORNING" | "EVENING";
+  startTime: string | null;
+}) {
+  const slotText =
+    input.gameType === "SINGLES"
+      ? "Looking for an opponent for Badminton Singles."
+      : input.openSlots === 1
+        ? "1 player required for Badminton Doubles."
+        : `${input.openSlots} players needed for a Badminton Doubles match.`;
+  const timeText = input.startTime ? `${input.period} (${input.startTime} IST)` : input.period;
+  return {
+    title: `Badminton ${input.gameType === "SINGLES" ? "Singles" : "Doubles"} Vacancy (${input.openSlots} open)`,
+    body: `${slotText} Scheduled for ${input.dateLabel} · ${timeText}.`,
+  };
+}

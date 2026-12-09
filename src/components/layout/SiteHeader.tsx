@@ -119,7 +119,7 @@ export function SiteHeader({
                   className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-[#a3e635]/40 bg-[#164e9b] px-3 py-2 text-sm font-semibold text-white hover:bg-[#1e60b8]"
                 >
                   <Shield className="h-3.5 w-3.5" aria-hidden="true" />
-                  Admin
+                  {user?.role === "SUPER_ADMINISTRATOR" ? "Owner" : "Manager"}
                 </Link>
               ) : null}
               <button
@@ -233,7 +233,7 @@ export function SiteHeader({
                   onClick={() => setDrawerOpen(false)}
                   className="rounded-xl px-3 py-3 text-base font-medium text-[#a3e635] hover:bg-white/10"
                 >
-                  Admin Console
+                  {user?.role === "SUPER_ADMINISTRATOR" ? "Owner Console" : "Manager Console"}
                 </Link>
               ) : null}
               <button

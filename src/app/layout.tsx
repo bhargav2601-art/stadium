@@ -56,10 +56,16 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
           address={settings?.["stadium.address"] ?? "Not set — add the stadium address in system settings"}
           phone={settings?.["stadium.phone"] ?? "Not set — add the stadium phone in system settings"}
           email={settings?.["stadium.email"] ?? "Not set — add the stadium email in system settings"}
+          operatingHours={settings?.["stadium.operating_hours"] ?? "Daily 05:30 – 22:00 IST"}
           hoursNote={
             settings?.["stadium.hours_note"] ??
             "Provisional hours. Confirm with stadium management before relying on them."
           }
+          socialLinks={{
+            instagram: settings?.["stadium.social_instagram"] ?? "",
+            youtube: settings?.["stadium.social_youtube"] ?? "",
+            x: settings?.["stadium.social_x"] ?? "",
+          }}
         />
       </body>
     </html>

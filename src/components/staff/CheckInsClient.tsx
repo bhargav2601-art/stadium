@@ -8,7 +8,7 @@ import { formatWhen } from "@/lib/format";
 type MemberOption = {
   id: string;
   name: string;
-  email: string;
+  email?: string;
   membershipStatus: string;
   blocked: boolean;
 };
@@ -27,25 +27,45 @@ type CheckInRow = {
   courtId: string | null;
   checkedInAt: string;
   checkedOutAt: string | null;
-  user: { id: string; name: string; email: string };
+  user: { id: string; name: string; email?: string };
   verifiedBy: { name: string };
 };
+
+const FACILITY_OPTIONS: Array<{
+  value: "BADMINTON" | "GYM" | "TABLE_TENNIS" | "YOGA" | "BASKETBALL";
+  label: string;
+}> = [
+  { value: "BADMINTON", label: "Badminton" },
+  { value: "GYM", label: "Gym" },
+  { value: "TABLE_TENNIS", label: "Table Tennis" },
+  { value: "YOGA", label: "Morning Yoga" },
+  { value: "BASKETBALL", label: "Basketball Shared Floor" },
+];
 
 export function CheckInsClient({
   members,
   courts,
   checkIns,
+  allowedFacilityKinds,
 }: {
   members: MemberOption[];
   courts: CourtOption[];
   checkIns: CheckInRow[];
+  allowedFacilityKinds?: string[];
 }) {
   const router = useRouter();
+  const visibleFacilities = useMemo(
+    () =>
+      allowedFacilityKinds && allowedFacilityKinds.length > 0
+        ? FACILITY_OPTIONS.filter((opt) => allowedFacilityKinds.includes(opt.value))
+        : FACILITY_OPTIONS,
+    [allowedFacilityKinds],
+  );
   const [search, setSearch] = useState("");
   const [memberId, setMemberId] = useState(members[0]?.id ?? "");
   const [facilityKind, setFacilityKind] = useState<
     "BADMINTON" | "GYM" | "TABLE_TENNIS" | "YOGA" | "BASKETBALL"
-  >("BADMINTON");
+  >(visibleFacilities[0]?.value ?? "BADMINTON");
   const [courtId, setCourtId] = useState("");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
@@ -53,7 +73,9 @@ export function CheckInsClient({
   const filteredMembers = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return members;
-    return members.filter((m) => m.name.toLowerCase().includes(q) || m.email.toLowerCase().includes(q));
+    return members.filter(
+      (m) => m.name.toLowerCase().includes(q) || (m.email?.toLowerCase().includes(q) ?? false),
+    );
   }, [members, search]);
 
   const matchingCourts = courts.filter((c) => c.facilityKind === facilityKind);
@@ -129,7 +151,8 @@ export function CheckInsClient({
             >
               {filteredMembers.map((m) => (
                 <option key={m.id} value={m.id}>
-                  {m.name} ({m.email}) — {m.membershipStatus}
+                  {m.name}
+                  {m.email ? ` (${m.email})` : ""} — {m.membershipStatus}
                   {m.blocked ? " [BLOCKED]" : ""}
                 </option>
               ))}
@@ -149,11 +172,11 @@ export function CheckInsClient({
               }}
               className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm"
             >
-              <option value="BADMINTON">Badminton</option>
-              <option value="GYM">Gym</option>
-              <option value="TABLE_TENNIS">Table Tennis</option>
-              <option value="YOGA">Morning Yoga</option>
-              <option value="BASKETBALL">Basketball Shared Floor</option>
+              {visibleFacilities.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
         </div>
